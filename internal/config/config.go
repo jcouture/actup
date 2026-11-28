@@ -25,16 +25,29 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	pathpkg "path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/pelletier/go-toml/v2"
 )
 
-type Config struct{ MinReleaseAge time.Duration }
+type Config struct {
+	MinReleaseAge time.Duration
+	Allow         []AllowEntry
+}
+
+type AllowEntry struct {
+	Pattern    string
+	Constraint *semver.Constraints
+}
+
 type fileConfig struct {
-	MinReleaseAge string `toml:"min-release-age"`
+	MinReleaseAge string            `toml:"min-release-age"`
+	Allow         map[string]string `toml:"allow"`
 }
 
 func Load(root, path string) (Config, error) {
@@ -44,7 +57,7 @@ func Load(root, path string) (Config, error) {
 	}
 	file, err := os.Open(filepath.Clean(path))
 	if errors.Is(err, fs.ErrNotExist) && !explicit {
-		return Config{24 * time.Hour}, nil
+		return Config{MinReleaseAge: 24 * time.Hour}, nil
 	}
 	if err != nil {
 		return Config{}, fmt.Errorf("open config %q: %w", path, err)
@@ -54,11 +67,38 @@ func Load(root, path string) (Config, error) {
 	if err := toml.NewDecoder(file).DisallowUnknownFields().Decode(&decoded); err != nil {
 		return Config{}, fmt.Errorf("parse config %q: %w", path, err)
 	}
+	var allow []AllowEntry
+	for pattern, value := range decoded.Allow {
+		if _, err := pathpkg.Match(pattern, ""); err != nil {
+			return Config{}, fmt.Errorf("parse config %q: allow[%q]: %w", path, pattern, err)
+		}
+		constraint, err := semver.NewConstraint(value)
+		if err != nil {
+			return Config{}, fmt.Errorf("parse config %q: allow[%q]: invalid constraint %q: %w", path, pattern, value, err)
+		}
+		allow = append(allow, AllowEntry{Pattern: pattern, Constraint: constraint})
+	}
+	sort.Slice(allow, func(i, j int) bool { return allow[i].Pattern < allow[j].Pattern })
 	age, err := parseDuration(decoded.MinReleaseAge)
 	if err != nil {
 		return Config{}, fmt.Errorf("parse config %q: min-release-age: %w", path, err)
 	}
-	return Config{age}, nil
+	return Config{MinReleaseAge: age, Allow: allow}, nil
+}
+
+// AllowConstraint selects the most specific matching owner/repository policy.
+func (cfg Config) AllowConstraint(repository string) *semver.Constraints {
+	var best *AllowEntry
+	for i := range cfg.Allow {
+		matched, _ := pathpkg.Match(cfg.Allow[i].Pattern, repository)
+		if matched && (best == nil || len(cfg.Allow[i].Pattern) > len(best.Pattern)) {
+			best = &cfg.Allow[i]
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	return best.Constraint
 }
 
 func parseDuration(value string) (time.Duration, error) {

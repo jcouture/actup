@@ -22,6 +22,8 @@ package resolver
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
@@ -29,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/jcouture/actup/internal/action"
 	githubapi "github.com/jcouture/actup/internal/github"
 )
@@ -46,10 +49,18 @@ type Result struct {
 	Current     string
 	Changed     bool
 	MajorChange bool
+	Warning     string
 }
-type Resolver struct{ client *githubapi.Client }
+type Resolver struct {
+	client          *githubapi.Client
+	allowConstraint func(string) *semver.Constraints
+}
 
 func New(client *githubapi.Client) *Resolver { return &Resolver{client: client} }
+
+func NewWithConstraint(client *githubapi.Client, allowConstraint func(string) *semver.Constraints) *Resolver {
+	return &Resolver{client: client, allowConstraint: allowConstraint}
+}
 
 func (r *Resolver) Resolve(ctx context.Context, occurrences []Occurrence, age time.Duration, lockfile bool) ([]Result, error) {
 	occurrences = append([]Occurrence(nil), occurrences...)
@@ -74,16 +85,25 @@ func (r *Resolver) Resolve(ctx context.Context, occurrences []Occurrence, age ti
 	}
 	targets := make(map[string]githubapi.Target, len(keys))
 	failures := make(map[string]error)
+	warnings := make(map[string]string)
 	var mu sync.Mutex
 	jobs := make(chan string)
 	var wg sync.WaitGroup
 	for range min(8, len(keys)) {
 		wg.Go(func() {
 			for key := range jobs {
-				target, err := r.client.Resolve(ctx, names[key], age)
+				var constraint *semver.Constraints
+				if r.allowConstraint != nil {
+					constraint = r.allowConstraint(names[key])
+				}
+				target, err := r.client.ResolveWithConstraint(ctx, names[key], age, constraint)
 				mu.Lock()
 				if err != nil {
-					failures[key] = err
+					if constraint != nil && errors.Is(err, githubapi.ErrConstraintUnsatisfied) {
+						warnings[key] = fmt.Sprintf("no version of %s satisfies allow %q; leaving unchanged", names[key], constraint)
+					} else {
+						failures[key] = err
+					}
 				} else {
 					targets[key] = target
 				}
@@ -103,7 +123,12 @@ func (r *Resolver) Resolve(ctx context.Context, occurrences []Occurrence, age ti
 	}
 	results := make([]Result, 0, len(occurrences))
 	for _, o := range occurrences {
-		target := targets[strings.ToLower(o.Use.Reference.RepositoryID())]
+		key := strings.ToLower(o.Use.Reference.RepositoryID())
+		if warning := warnings[key]; warning != "" {
+			results = append(results, Result{Occurrence: o, Current: currentVersion(o.Use), Warning: warning})
+			continue
+		}
+		target := targets[key]
 		current := currentVersion(o.Use)
 		oldMajor, known := semanticMajor(current)
 		ref := o.Use.Reference.Ref

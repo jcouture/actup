@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/jcouture/actup/internal/action"
 	githubapi "github.com/jcouture/actup/internal/github"
 )
@@ -56,6 +57,50 @@ func TestHighestEligibleReleaseAndMajorChange(t *testing.T) {
 	}
 	if len(results) != 1 || results[0].Target.Tag != "v5.0.0" || !results[0].Changed || !results[0].MajorChange {
 		t.Fatalf("Resolve() = %#v", results)
+	}
+}
+
+func TestAllowPolicySelectsHighestMatchingVersionInBothModes(t *testing.T) {
+	api, closeServer := resolverAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/releases"):
+			fmt.Fprint(w, `[{"tag_name":"v8.0.0","published_at":"2020-01-01T00:00:00Z"},{"tag_name":"v7.2.0","published_at":"2020-01-01T00:00:00Z"},{"tag_name":"v7.1.0","published_at":"2020-01-01T00:00:00Z"}]`)
+		case strings.HasSuffix(r.URL.Path, "/git/ref/tags/v7.2.0"):
+			commit(w, resolvedSHA)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	defer closeServer()
+	constraint, _ := semver.NewConstraint("^7")
+	r := NewWithConstraint(api, func(string) *semver.Constraints { return constraint })
+	for _, lockfile := range []bool{false, true} {
+		results, err := r.Resolve(context.Background(), []Occurrence{occurrence("ci.yml", 1, "owner/repo", "v7.1.0", "")}, 0, lockfile)
+		if err != nil || len(results) != 1 || results[0].Target.Tag != "v7.2.0" || !results[0].Changed {
+			t.Fatalf("lockfile=%t: results=%#v, error=%v", lockfile, results, err)
+		}
+	}
+}
+
+func TestAllowPolicyWithoutMatchingVersionLeavesReferenceUnchanged(t *testing.T) {
+	api, closeServer := resolverAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/releases"):
+			fmt.Fprint(w, `[{"tag_name":"v8.0.0","published_at":"2020-01-01T00:00:00Z"}]`)
+		case strings.HasSuffix(r.URL.Path, "/tags"):
+			fmt.Fprint(w, `[{"name":"v8.0.0"}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	defer closeServer()
+	constraint, _ := semver.NewConstraint("^7")
+	r := NewWithConstraint(api, func(string) *semver.Constraints { return constraint })
+	for _, lockfile := range []bool{false, true} {
+		results, err := r.Resolve(context.Background(), []Occurrence{occurrence("ci.yml", 1, "owner/repo", "v7.1.0", "")}, 0, lockfile)
+		if err != nil || len(results) != 1 || results[0].Changed || !strings.Contains(results[0].Warning, "no version") {
+			t.Fatalf("lockfile=%t: results=%#v, error=%v", lockfile, results, err)
+		}
 	}
 }
 
