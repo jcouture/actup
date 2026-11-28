@@ -151,9 +151,16 @@ func newRootCommand(version string) *cobra.Command {
 			}
 			sort.SliceStable(direct[f], func(i, j int) bool { return direct[f][i].Start < direct[f][j].Start })
 		}
-		results, err := resolver.New(api).Resolve(command.Context(), occurrences, cfg.MinReleaseAge, lockMode)
+		results, err := resolver.NewWithConstraint(api, cfg.AllowConstraint).Resolve(command.Context(), occurrences, cfg.MinReleaseAge, lockMode)
 		if err != nil {
 			return err
+		}
+		warned := make(map[string]bool)
+		for _, result := range results {
+			if result.Warning != "" && !warned[result.Warning] {
+				fmt.Fprintf(command.ErrOrStderr(), "warning: %s\n", result.Warning)
+				warned[result.Warning] = true
+			}
 		}
 		resultIndex := 0
 		workflowRoots := make(map[string][]string, len(workflows))

@@ -25,6 +25,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/Masterminds/semver/v3"
 )
 
 func TestLoad(t *testing.T) {
@@ -35,6 +37,7 @@ func TestLoad(t *testing.T) {
 	}{
 		{"default", "", 24 * time.Hour, false}, {"seconds", `min-release-age = "30s"`, 30 * time.Second, false}, {"minutes", `min-release-age = "30m"`, 30 * time.Minute, false}, {"days", `min-release-age = "3d"`, 72 * time.Hour, false}, {"weeks", `min-release-age = "1w"`, 168 * time.Hour, false},
 		{"zero", `min-release-age = "0h"`, 0, true}, {"negative", `min-release-age = "-1h"`, 0, true}, {"fraction", `min-release-age = "1.5h"`, 0, true}, {"compound", `min-release-age = "1d12h"`, 0, true}, {"missing unit", `min-release-age = "24"`, 0, true}, {"unknown key", `ignore = ["foo"]`, 0, true},
+		{"invalid allow pattern", "[allow]\n\"actions/[\" = \"^7\"", 0, true}, {"invalid allow constraint", "[allow]\n\"actions/*\" = \"not a constraint\"", 0, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -52,6 +55,36 @@ func TestLoad(t *testing.T) {
 				t.Fatalf("age = %v, want %v", cfg.MinReleaseAge, tt.want)
 			}
 		})
+	}
+}
+
+func TestAllowConstraint(t *testing.T) {
+	root := t.TempDir()
+	contents := "min-release-age = \"24h\"\n[allow]\n\"actions/*\" = \"^7\"\n\"actions/checkout\" = \"~7.1\"\n\"github/codeql-action\" = \"^4\"\n"
+	if err := os.WriteFile(filepath.Join(root, ".actup.toml"), []byte(contents), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ repository, allowed, denied string }{
+		{"actions/checkout", "7.1.3", "7.2.0"},
+		{"actions/setup-go", "7.4.0", "8.0.0"},
+		{"github/codeql-action", "4.39.5", "5.0.0"},
+	} {
+		constraint := cfg.AllowConstraint(tt.repository)
+		if constraint == nil {
+			t.Fatalf("no constraint for %s", tt.repository)
+		}
+		allowed, _ := semver.NewVersion(tt.allowed)
+		denied, _ := semver.NewVersion(tt.denied)
+		if !constraint.Check(allowed) || constraint.Check(denied) {
+			t.Errorf("%s: constraint %s did not distinguish %s from %s", tt.repository, constraint, tt.allowed, tt.denied)
+		}
+	}
+	if got := cfg.AllowConstraint("other/tool"); got != nil {
+		t.Errorf("unexpected policy for other/tool: %s", got)
 	}
 }
 func TestExplicitConfig(t *testing.T) {

@@ -24,6 +24,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/Masterminds/semver/v3"
 )
 
 const maximumTagDereferences = 8
@@ -37,7 +39,12 @@ type gitObject struct {
 
 // Resolve selects the newest eligible stable version and resolves its tag to a commit SHA.
 func (client *Client) Resolve(ctx context.Context, repository string, minimumAge time.Duration) (Target, error) {
-	candidate, err := client.latestTag(ctx, repository, minimumAge)
+	return client.ResolveWithConstraint(ctx, repository, minimumAge, nil)
+}
+
+// ResolveWithConstraint limits direct updates to versions allowed by a policy.
+func (client *Client) ResolveWithConstraint(ctx context.Context, repository string, minimumAge time.Duration, constraint *semver.Constraints) (Target, error) {
+	candidate, err := client.latestTag(ctx, repository, minimumAge, constraint)
 	if err != nil {
 		return Target{}, fmt.Errorf("resolve %s: %w", repository, err)
 	}
