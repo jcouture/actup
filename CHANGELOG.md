@@ -4,6 +4,15 @@ All notable changes to actup are documented here.
 
 ---
 
+## v0.3.0 - 2026-11-28
+
+- Support `[allow]` version constraints for direct Action and reusable workflow updates in both SHA-pinned and lockfile repositories.
+- Add opt-in workflow lockfile mode: repositories with `.github/workflows/actions.lock` keep exact Action versions in workflow YAML and lock their commits, repository identities, and transitive dependencies in the lockfile. Repositories without a lockfile continue to use SHA pins in workflows.
+- Verify locked refs and commits against GitHub. Reject moved exact-version tags, changed repository identities, and floating refs whose locked commit is no longer reachable.
+- Make `--check` and `--dry-run` inspect the complete dependency graph and lockfile without writing. Normal updates prepare the graph before writing and restore files if a write fails.
+- Simplify the CLI and configuration: remove positional repository paths, `--ignore`, `--verbose`, and the `ignore` config setting.
+- Update the Go toolchain and GitHub Actions dependencies, add this repository's Actions lockfile, and combine CI and CodeQL into one workflow run per push or pull request.
+
 ## v0.2.0 - 2026-10-09
 
 - Add `--verbose` (`-v`) to show diagnostic output on stderr while scanning workflows, resolving actions, calling the GitHub API, and writing updates.
